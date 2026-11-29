@@ -57,10 +57,25 @@ erl -noshell -sname alice -setcookie cs354chat -pa ebin -s chat start
    - Unread messages show as `bob (2)`.
    - Close one window: the others show that user as `(offline)`; sending
      to them shows `(not delivered)`.
+6. Group chat: type `#general` in the top box and press Enter. Anyone who
+   types the same `#general` joins the same room, and the room shows as
+   `#general` at the top of the list.
+   - Selecting a room shows its members in the status bar.
+   - **Leave** (next to Send) leaves the selected room. It stays listed as
+     `#general (left)` so you can still read it; type `#general` again to
+     rejoin.
+   - New members see only messages sent after they joined.
+
+## Group rooms
+
+There's no central server: each member keeps its own list of who's in the
+room and sends each message directly to every other member. A room exists
+for as long as anyone is in it. Room names follow the username rules. A
+user whose app closes is dropped from their rooms and must rejoin.
 
 ## Chatting across computers
 
-Type `bob@HOSTNAME` in the **Peer** box and click **Connect**. This uses
+Type `bob@HOSTNAME` in the **Peer or #room** box and click **Connect**. This uses
 Erlang short names, so the host name must resolve between the machines,
 and firewalls must allow epmd (TCP 4369) plus Erlang's distribution
 ports. Once you are connected to one peer, you are connected to
@@ -80,7 +95,7 @@ e.g. `eunit:test([chat_store], [verbose])`.
 
 - History is kept in memory only and is lost when the app quits.
 - Messages are not queued for offline peers.
-- One-on-one chats only (the code keys conversations as
-  `{direct, Node}` so group rooms `{room, Name}` can be added).
+- Rooms can't be discovered: you need to know a room's name to join it.
+  There are no invitations, private rooms or member-list panel.
 - Security: the cookie is a shared password, not encryption. Any node
   that knows it has full access to yours, so use only on trusted networks.

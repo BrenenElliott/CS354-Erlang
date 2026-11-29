@@ -40,6 +40,16 @@ mark_read_resets_only_that_conversation_test() ->
     %% history is untouched by reading
     ?assertEqual(1, length(chat_store:history(?BOB, S3))).
 
+room_and_direct_conversations_are_kept_separate_test() ->
+    Room = {room, "general"},
+    M1 = msg(in, "bob", "hi room"),
+    M2 = msg(in, "bob", "hi alice"),
+    S1 = chat_store:add_message(Room, M1, chat_store:new()),
+    S2 = chat_store:add_message(?BOB, M2, S1),
+    ?assertEqual([M1], chat_store:history(Room, S2)),
+    ?assertEqual([M2], chat_store:history(?BOB, S2)),
+    ?assertEqual(1, chat_store:unread(Room, chat_store:mark_read(?BOB, S2))).
+
 %% chat_store:message/4 and undelivered/1
 
 message_builds_a_message_test() ->

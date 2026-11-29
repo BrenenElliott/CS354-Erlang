@@ -17,10 +17,22 @@ validate_username(Name) ->
         false -> {error, bad_chars}
     end.
 
-%% Turns what the user typed in the Connect box ("bob" or "bob@host")
-%% into a node name. A bare name is assumed to be on LocalHost.
+%% Turns what the user typed in the Connect box into a node name ("bob" or
+%% "bob@host"; a bare name is assumed to be on LocalHost) or a room
+%% ("#general" -> {room, "general"}). Room names follow the username rules.
 parse_peer(Input, LocalHost) ->
-    case string:split(string:trim(Input), "@", all) of
+    case string:trim(Input) of
+        [$# | Room] ->
+            case validate_username(Room) of
+                ok -> {ok, {room, Room}};
+                {error, _} -> {error, bad_room}
+            end;
+        Trimmed ->
+            parse_node(Trimmed, LocalHost)
+    end.
+
+parse_node(Input, LocalHost) ->
+    case string:split(Input, "@", all) of
         [Name] -> make_node(Name, LocalHost);
         [Name, Host] -> make_node(Name, Host);
         _ -> {error, bad_peer}

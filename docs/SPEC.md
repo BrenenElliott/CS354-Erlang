@@ -22,7 +22,7 @@ update it first. `CLAUDE.md` describes how the code currently works.
 |---|---|---|---|
 | D1 | Transport | **Distributed Erlang**: each app instance is a node, and messages are `gen_server` casts to `{chat_server, Node}`. | Shows off Erlang's strength and needs little networking code. Only safe on trusted networks. |
 | D2 | GUI toolkit | **wx** (`wx_object`) | It's the only GUI toolkit that ships with OTP (`gs` was removed). |
-| D3 | Conversations | **One-on-one only**, designed so **group rooms** can be added later. | Fits the deadline. |
+| D3 | Conversations | **One-on-one chats and group rooms.** A conversation is keyed `{direct, Node}` or `{room, Name}`, and that key is used everywhere: `chat_store`, `chat_server:send/2`, the `message` event and the GUI's selection. | One code path for both kinds, so the GUI and store need no branching. |
 | D4 | History | **In memory only**, with no size limit. Lost when the app quits. | Persistence can be added later as a separate module. |
 | D5 | OTP structure | **Minimal**: a `gen_server` and a `wx_object`, with no `.app` file or supervisor. | Fits the deadline. A supervisor can be added later. |
 | D6 | Identity and start-up | A **login dialog** asks for a username, which becomes the node's short name (`alice@HOST`). Distribution starts at runtime, so one launch command works on every OS. | No per-OS launch scripts. |
@@ -37,6 +37,11 @@ update it first. `CLAUDE.md` describes how the code currently works.
 | D15 | Build | `Emakefile` plus `erl -make`. Sources are in `src/` and `test/`, and output goes to `ebin/`. | Built into Erlang and works the same on every OS. |
 | D16 | Tests | EUnit, written test-first, **only at the agreed seams** (section 4). | |
 | D17 | Docs | `README.md` for users, `CLAUDE.md` for agents, and this spec. | |
+| D18 | Room membership | **Each member keeps its own copy of the member list.** No node owns a room; the sender casts each message directly to every other member. Joining casts `{join, Room, Me}` to every chat peer, and existing members reply `{member, Room, Them}`. After every hello handshake, each side sends `{member, Room, Me}` for each room it is in. | Distributed Erlang connects every node to every other node, so no relay is needed, and the room lives as long as anyone is in it. The post-handshake step lets nodes that joined before connecting find each other. |
+| D19 | Room discovery | **None.** You join a room by typing its name; non-members never learn which rooms exist. | Avoids every node tracking every room. Names are agreed out loud during the demo. |
+| D20 | Room history | **Late joiners see only new messages.** Join and leave notices go to the status bar, not the chat history. | Matches D4 and D10; sending old history between peers would need merging. |
+| D21 | Members going offline | A member whose node goes down is **dropped from every room** it shared, and must rejoin after coming back. | Rooms live only in memory, so a restarted node starts fresh anyway. |
+| D22 | Room UI | Typing `#name` in the Connect box joins or creates a room. Room names follow the username rules. Rooms are listed as `#name` above peers, with unread counts. A **Leave** button is enabled while a room is selected. A room you've left stays listed as `#name (left)` with its history readable. Selecting a room shows `Members: you, …` in the status bar. | Reuses the existing layout (D11) and the offline-peer pattern (D12). |
 
 ## 3. Functional requirements and acceptance criteria
 
@@ -64,19 +69,34 @@ update it first. `CLAUDE.md` describes how the code currently works.
   `(not delivered)` and is not sent.
 - Opening a chat shows its full history and clears its unread count.
 
+**Rooms**
+- Typing `#general` in the Connect box joins `#general`, creating it if no
+  one is in it. An invalid room name gives a status-bar message.
+- A message sent to a room reaches every other member, and no one else.
+  Only you being in the room is fine: the message is stored normally.
+- Every member learns of a join or leave, and a member whose node goes down
+  is removed from the room for everyone still in it.
+- Two nodes that joined the same room before connecting learn about each
+  other once they connect.
+- After you leave, the room shows as `#general (left)`, its history stays
+  readable, and sending to it shows the message with `(not delivered)`.
+  Typing `#general` again rejoins it.
+- A room message for a room this node is not in is silently dropped.
+
 ## 4. Test seams (agreed)
 
 | Seam | Covers | Doesn't cover |
 |---|---|---|
 | `chat_util:validate_username/1` | Characters, empty names, the 32-character limit | Names already taken (checked at runtime) |
-| `chat_util:parse_peer/2` | `bob` vs `bob@host`, whitespace, malformed input | Whether the node can be reached |
+| `chat_util:parse_peer/2` | `bob` vs `bob@host`, `#room` (→ `{room, Name}`), whitespace, malformed input and bad room names | Whether the node can be reached |
 | `chat_util:find_epmd/1` | Finding epmd in the given directories, and the not-found error | Actually starting epmd, and which directories `chat` passes (install, then PATH) |
 | `chat_util:split_node/1`, `node_name/2` | Splitting `bob@HOST` into name and host, and joining them back | |
 | `chat:go_online/2` errors raised before any networking | Empty cookie, invalid username | Starting epmd, names already taken, starting distribution |
 | `chat_store:message/4`, `undelivered/1` | Building a message, and marking it not delivered | The clock (the time is passed in) |
-| `chat_store` API | Order per conversation, unread counting and resetting, conversations kept separate | How things look in the window |
+| `chat_store` API | Order per conversation, unread counting and resetting, conversations kept separate (including a `{room, _}` key alongside a `{direct, _}` one) | How things look in the window |
 | `chat_store:format_message/1` | Zero-padded time, Unicode, the not-delivered suffix | wx font rendering |
 | `chat_server` API and subscriber events, across real `peer` nodes | Handshake, both directions of messaging, going offline, non-chat nodes, scan, unreachable nodes (`{unreachable, Node}` event) | The GUI, and discovery across machines |
+| `chat_server` room API (`join/1`, `leave/1`, `members/1`, `send({room, _}, _)`), across real `peer` nodes | Both sides learn of a join (`room_join`), messages reach members only, leaving (`room_leave`, no more delivery), a member's node going down, nodes that joined before connecting, `not_member` | The GUI |
 | `chat_gui` | **Not automated**. Checked by hand with 2–3 nodes. | |
 
 ## 5. Out of scope (for now)
@@ -87,8 +107,6 @@ file transfer, and a supervisor or `.app` file.
 
 ## 6. Planned extensions
 
-- **Group rooms**: conversation key `{room, Name}`. Rooms appear in the
-  peer list, and messages fan out to room members. `chat_store` already
-  keys by conversation, so changes should be confined to `chat_server`
-  (room membership and fan-out) and `chat_gui` (list entries).
+- **More room features**: invitations, private rooms, a member-list panel,
+  room discovery.
 - **Persistent history**: a module behind the `chat_store` API (e.g. `dets`).

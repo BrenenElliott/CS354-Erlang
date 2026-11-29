@@ -38,6 +38,16 @@ malformed_input_is_rejected_test() ->
     ?assertMatch({error, _}, chat_util:parse_peer("b ob", "DESKTOP")),
     ?assertMatch({error, _}, chat_util:parse_peer("a@b@c", "DESKTOP")).
 
+hash_prefix_names_a_room_test() ->
+    ?assertEqual({ok, {room, "general"}}, chat_util:parse_peer("#general", "DESKTOP")),
+    ?assertEqual({ok, {room, "dev_2"}}, chat_util:parse_peer("  #dev_2 ", "DESKTOP")).
+
+bad_room_names_are_rejected_test() ->
+    ?assertMatch({error, _}, chat_util:parse_peer("#", "DESKTOP")),
+    ?assertMatch({error, _}, chat_util:parse_peer("#bad name", "DESKTOP")),
+    ?assertMatch({error, _}, chat_util:parse_peer("#a@b", "DESKTOP")),
+    ?assertMatch({error, _}, chat_util:parse_peer([$# | lists:duplicate(33, $a)], "DESKTOP")).
+
 %% chat_util:split_node/1 and node_name/2
 
 split_node_gives_name_and_host_test() ->
