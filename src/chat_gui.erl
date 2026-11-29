@@ -166,6 +166,7 @@ login_error(too_long) -> "Usernames can be at most 32 characters.";
 login_error(bad_chars) -> "Use only letters, digits, _ and -.";
 login_error(name_taken) -> "That name is already in use on this computer.";
 login_error(empty_cookie) -> "Please enter a cookie.";
+login_error(no_epmd) -> "Could not find or start epmd (Erlang's name server).";
 login_error(no_distribution) -> "Could not start networking (epmd failed?).".
 
 %%--------------------------------------------------------------------

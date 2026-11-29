@@ -37,3 +37,18 @@ malformed_input_is_rejected_test() ->
     ?assertMatch({error, _}, chat_util:parse_peer("bob@", "DESKTOP")),
     ?assertMatch({error, _}, chat_util:parse_peer("b ob", "DESKTOP")),
     ?assertMatch({error, _}, chat_util:parse_peer("a@b@c", "DESKTOP")).
+
+%% Seam 3: chat_util:find_epmd/1
+
+%% stdlib's directory ships with every install and never holds epmd.
+no_epmd_in_any_dir_is_an_error_test() ->
+    ?assertEqual({error, no_epmd}, chat_util:find_epmd([code:lib_dir(stdlib)])).
+
+%% A standard install keeps epmd next to erl in erts-<vsn>/bin.
+erts_bin() ->
+    filename:join([code:root_dir(), "erts-" ++ erlang:system_info(version), "bin"]).
+
+finds_epmd_in_a_dir_that_has_it_test() ->
+    {ok, Path} = chat_util:find_epmd([erts_bin()]),
+    ?assertEqual({erts_bin(), "epmd"},
+                 {filename:dirname(Path), filename:rootname(filename:basename(Path))}).

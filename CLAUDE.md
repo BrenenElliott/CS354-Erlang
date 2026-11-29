@@ -27,13 +27,16 @@ Five modules, minimal OTP (no `.app` file or supervisor by design):
 - `chat`: entry point. `start/0` spawns a runner (so `-s` returns and boot
   finishes) that starts `chat_gui` and calls `init:stop()` when it exits.
   `go_online/2` makes the VM a distributed node at runtime: it starts the epmd
-  binary from inside the Erlang install (epmd is **not** on PATH on Windows),
-  checks `net_adm:names()` for a taken name (`net_kernel:start` only returns a
+  binary, looking first inside the Erlang install (epmd is **not** on PATH on
+  Windows) and then on PATH, and returns `{error, no_epmd}` if it can't
+  find or start one. It then checks `net_adm:names()` for a taken name (`net_kernel:start` only returns a
   generic `nodistribution` error for that), then calls `net_kernel:start` and
   `erlang:set_cookie`.
 - `chat_gui`: a `wx_object` that owns the wx environment, the `chat_store` and
-  the peer list. Shows a modal login dialog, then the main frame, then starts
-  `chat_server` with **itself as subscriber**.
+  the peer list. Shows a modal login dialog, then starts `chat_server` with
+  **itself as subscriber**, then builds the main frame and runs the first scan.
+  The order is safe because subscriber events wait in the mailbox until `init/1`
+  returns.
 - `chat_server`: a `gen_server` registered locally as `chat_server`, used for
   networking only (it holds no history). It monitors nodes. On `nodeup`
   it casts `{hello, Node, Username}` to `{chat_server, Node}`, and the
@@ -43,7 +46,9 @@ Five modules, minimal OTP (no `.app` file or supervisor by design):
   or `{message, Node, Msg}`. `send/2` returns the outgoing Msg
   (`{ok, Msg}` or `{error, offline, Msg}`), and the caller stores it.
 - `chat_store`: pure. History per conversation, unread counts and `format_message/1`.
-- `chat_util`: pure. `validate_username/1` and `parse_peer/2` (`bob` or `bob@host`).
+- `chat_util`: helpers. `validate_username/1` and `parse_peer/2` (`bob` or
+  `bob@host`) are pure. `find_epmd/1` returns the first epmd in a list of
+  directories, and it reads the filesystem.
 
 The message type is `#{dir => in | out, from, text, time => {H,M,S}, status => not_delivered}`.
 Conversations are keyed `{direct, Node}`, and `{room, Name}` is reserved for future group chat.

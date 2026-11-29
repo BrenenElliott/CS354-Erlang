@@ -69,6 +69,7 @@ update it first. `CLAUDE.md` describes how the code currently works.
 |---|---|---|
 | `chat_util:validate_username/1` | Characters, empty names, the 32-character limit | Names already taken (checked at runtime) |
 | `chat_util:parse_peer/2` | `bob` vs `bob@host`, whitespace, malformed input | Whether the node can be reached |
+| `chat_util:find_epmd/1` | Finding epmd in the given directories, and the not-found error | Actually starting epmd, and which directories `chat` passes (install, then PATH) |
 | `chat_store` API | Order per conversation, unread counting and resetting, conversations kept separate | How things look in the window |
 | `chat_store:format_message/1` | Zero-padded time, Unicode, the not-delivered suffix | wx font rendering |
 | `chat_server` API and subscriber events, across real `peer` nodes | Handshake, both directions of messaging, going offline, non-chat nodes, scan, unreachable nodes | The GUI, and discovery across machines |

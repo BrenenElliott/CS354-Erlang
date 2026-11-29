@@ -1,6 +1,6 @@
-%% Pure helpers: username validation and peer-name parsing.
+%% Pure helpers: username validation, peer-name parsing and finding epmd.
 -module(chat_util).
--export([validate_username/1, parse_peer/2]).
+-export([validate_username/1, parse_peer/2, find_epmd/1]).
 
 -define(MAX_NAME_LEN, 32).
 
@@ -29,6 +29,15 @@ make_node(Name, Host) ->
     case {validate_username(Name), valid_host(Host)} of
         {ok, true} -> {ok, list_to_atom(Name ++ "@" ++ Host)};
         _ -> {error, bad_peer}
+    end.
+
+%% Returns the path of the first epmd executable found in Dirs, in order.
+find_epmd([]) ->
+    {error, no_epmd};
+find_epmd([Dir | Rest]) ->
+    case os:find_executable("epmd", Dir) of
+        false -> find_epmd(Rest);
+        Path -> {ok, Path}
     end.
 
 valid_host("") -> false;

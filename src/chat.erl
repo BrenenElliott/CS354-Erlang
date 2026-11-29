@@ -21,7 +21,8 @@ run() ->
 
 %% Turns this (non-distributed) VM into the node Username@localhost-name
 %% with the given cookie. Must run before chat_server starts.
-%%   ok | {error, empty | too_long | bad_chars | name_taken | no_distribution}
+%%   ok | {error, empty | too_long | bad_chars | name_taken | no_epmd
+%%                | no_distribution}
 go_online(Username, Cookie) ->
     case chat_util:validate_username(Username) of
         ok -> start_distribution(Username, Cookie);
@@ -29,7 +30,12 @@ go_online(Username, Cookie) ->
     end.
 
 start_distribution(Username, Cookie) ->
-    ok = ensure_epmd(),
+    case ensure_epmd() of
+        ok -> start_node(Username, Cookie);
+        Error -> Error
+    end.
+
+start_node(Username, Cookie) ->
     case name_taken(Username) of
         true ->
             {error, name_taken};
@@ -49,18 +55,31 @@ name_taken(Username) ->
         {error, _} -> false
     end.
 
-%% epmd is not normally on PATH (only erl/erlc are), so run the one that
-%% ships inside this Erlang install. "-daemon" returns at once; it exits
-%% non-zero if an epmd is already running, which is fine.
+%% epmd is not normally on PATH on Windows (only erl/erlc are), so look in
+%% this Erlang install first, then on PATH (some Linux packages put it in
+%% /usr/bin). "-daemon" returns at once; it exits non-zero if an epmd is
+%% already running, which is fine. If epmd still isn't up afterwards,
+%% net_kernel:start fails and go_online returns no_distribution.
 ensure_epmd() ->
     case net_adm:names() of
         {ok, _} ->
             ok;
         {error, _} ->
-            Bin = filename:join([code:root_dir(),
-                                 "erts-" ++ erlang:system_info(version), "bin"]),
-            Exe = os:find_executable("epmd", Bin),
-            Port = open_port({spawn_executable, Exe},
-                             [{args, ["-daemon"]}, exit_status]),
-            receive {Port, {exit_status, _}} -> ok after 5000 -> ok end
+            case chat_util:find_epmd(epmd_dirs()) of
+                {ok, Exe} -> run_epmd(Exe);
+                Error -> Error
+            end
+    end.
+
+epmd_dirs() ->
+    ErtsBin = filename:join([code:root_dir(),
+                             "erts-" ++ erlang:system_info(version), "bin"]),
+    Sep = case os:type() of {win32, _} -> ";"; _ -> ":" end,
+    [ErtsBin | string:lexemes(os:getenv("PATH", ""), Sep)].
+
+run_epmd(Exe) ->
+    try open_port({spawn_executable, Exe}, [{args, ["-daemon"]}, exit_status]) of
+        Port -> receive {Port, {exit_status, _}} -> ok after 5000 -> ok end
+    catch
+        error:_ -> {error, no_epmd}
     end.
