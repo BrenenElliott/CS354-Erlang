@@ -25,7 +25,11 @@ chat_server_test_() ->
        fun sending_to_a_room_you_are_not_in_is_not_delivered/1,
        fun leaving_a_room_is_seen_and_stops_delivery/1,
        fun member_going_offline_leaves_the_room/1,
-       fun members_who_joined_before_connecting_find_each_other/1]}}.
+       fun members_who_joined_before_connecting_find_each_other/1,
+       fun joining_during_the_handshake_finds_existing_members/1,
+       fun rejoining_after_leaving_restores_delivery/1,
+       fun every_member_learns_of_a_join_and_a_leave/1,
+       fun member_going_offline_is_removed_for_every_other_member/1]}}.
 
 %%--------------------------------------------------------------------
 %% Tests
@@ -191,6 +195,78 @@ members_who_joined_before_connecting_find_each_other(_) ->
         ?assertEqual({peer_up, Alice, "alice"}, saw(bob)),
         ?assertEqual({room_join, "general", Alice, "alice"}, saw(bob)),
         peer:stop(Peer)
+    end.
+
+%% Bob is already in the room; alice joins while their handshake may still
+%% be in flight. Whatever the interleaving, both must end up as members.
+joining_during_the_handshake_finds_existing_members(_) ->
+    fun() ->
+        start_alice(),
+        {_, Bob} = start_chat_peer("bob"),
+        ok = erpc:call(Bob, chat_server, join, ["general"]),
+        ok = chat_server:join("general"),
+        Alice = node(),
+        ?assertEqual([{peer_up, Bob, "bob"}, {room_join, "general", Bob, "bob"}],
+                     lists:sort([saw(alice), saw(alice)])),
+        ?assertEqual([{peer_up, Alice, "alice"},
+                      {room_join, "general", Alice, "alice"}],
+                     lists:sort([saw(bob), saw(bob)])),
+        ?assertEqual([{Bob, "bob"}], chat_server:members("general")),
+        ?assertEqual([{Alice, "alice"}],
+                     erpc:call(Bob, chat_server, members, ["general"]))
+    end.
+
+rejoining_after_leaving_restores_delivery(_) ->
+    fun() ->
+        start_alice(),
+        {_, Bob} = start_bob_in_general(),
+        Alice = node(),
+        ok = erpc:call(Bob, chat_server, leave, ["general"]),
+        {room_leave, "general", Bob} = saw(alice),
+        ?assertEqual(ok, erpc:call(Bob, chat_server, join, ["general"])),
+        ?assertEqual({room_join, "general", Bob, "bob"}, saw(alice)),
+        ?assertEqual({room_join, "general", Alice, "alice"}, saw(bob)),
+        {ok, _} = chat_server:send({room, "general"}, "welcome back"),
+        ?assertMatch({message, {room, "general"}, Alice,
+                      #{dir := in, text := "welcome back"}}, saw(bob))
+    end.
+
+every_member_learns_of_a_join_and_a_leave(_) ->
+    fun() ->
+        start_alice(),
+        {_, Bob} = start_bob_in_general(),
+        {_, Carol} = start_connected_carol(),
+        Alice = node(),
+        ok = erpc:call(Carol, chat_server, join, ["general"]),
+        ?assertEqual({room_join, "general", Carol, "carol"}, saw(alice)),
+        ?assertEqual({room_join, "general", Carol, "carol"}, saw(bob)),
+        ?assertEqual([{room_join, "general", Alice, "alice"},
+                      {room_join, "general", Bob, "bob"}],
+                     lists:sort([saw(carol), saw(carol)])),
+        ok = erpc:call(Carol, chat_server, leave, ["general"]),
+        ?assertEqual({room_leave, "general", Carol}, saw(alice)),
+        ?assertEqual({room_leave, "general", Carol}, saw(bob)),
+        ?assertEqual([{Bob, "bob"}], chat_server:members("general")),
+        ?assertEqual([{Alice, "alice"}],
+                     erpc:call(Bob, chat_server, members, ["general"]))
+    end.
+
+member_going_offline_is_removed_for_every_other_member(_) ->
+    fun() ->
+        start_alice(),
+        {_, Bob} = start_bob_in_general(),
+        {CarolPeer, Carol} = start_connected_carol(),
+        Alice = node(),
+        ok = erpc:call(Carol, chat_server, join, ["general"]),
+        {room_join, "general", Carol, "carol"} = saw(alice),
+        {room_join, "general", Carol, "carol"} = saw(bob),
+        peer:stop(CarolPeer),
+        Expected = lists:sort([{peer_down, Carol}, {room_leave, "general", Carol}]),
+        ?assertEqual(Expected, lists:sort([saw(alice), saw(alice)])),
+        ?assertEqual(Expected, lists:sort([saw(bob), saw(bob)])),
+        ?assertEqual([{Bob, "bob"}], chat_server:members("general")),
+        ?assertEqual([{Alice, "alice"}],
+                     erpc:call(Bob, chat_server, members, ["general"]))
     end.
 
 %%--------------------------------------------------------------------

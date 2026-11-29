@@ -96,7 +96,7 @@ update it first. `CLAUDE.md` describes how the code currently works.
 | `chat_store` API | Order per conversation, unread counting and resetting, conversations kept separate (including a `{room, _}` key alongside a `{direct, _}` one) | How things look in the window |
 | `chat_store:format_message/1` | Zero-padded time, Unicode, the not-delivered suffix | wx font rendering |
 | `chat_server` API and subscriber events, across real `peer` nodes | Handshake, both directions of messaging, going offline, non-chat nodes, scan, unreachable nodes (`{unreachable, Node}` event) | The GUI, and discovery across machines |
-| `chat_server` room API (`join/1`, `leave/1`, `members/1`, `send({room, _}, _)`), across real `peer` nodes | Both sides learn of a join (`room_join`), messages reach members only, leaving (`room_leave`, no more delivery), a member's node going down, nodes that joined before connecting, `not_member` | The GUI |
+| `chat_server` room API (`join/1`, `leave/1`, `members/1`, `send({room, _}, _)`), across real `peer` nodes | Both sides learn of a join (`room_join`), messages reach members only, leaving (`room_leave`, no more delivery), rejoining after a leave, a third member learning of a join, a leave and a node going down, a member's node going down, nodes that joined before connecting or during the handshake, `not_member` | The GUI |
 | `chat_gui` | **Not automated**. Checked by hand with 2–3 nodes. | |
 
 ## 5. Out of scope (for now)

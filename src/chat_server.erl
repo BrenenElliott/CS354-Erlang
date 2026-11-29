@@ -196,6 +196,14 @@ add_peer(Node, Name, #state{peers = Peers} = S) ->
             notify({peer_up, Node, Name}, S),
             %% A new peer may be in our rooms already (joined before we
             %% connected): tell it which rooms we are in.
+            %%
+            %% These {member, ...} casts need no reply: the peer always
+            %% adds us before it can see them. A node's nodeup arrives
+            %% before any message over the new connection, so our hello
+            %% (sent on nodeup) or hello_ack (sent just before this) reaches
+            %% the peer ahead of these casts, and messages between two
+            %% processes keep their order. If the peer isn't in Room yet
+            %% and drops the cast, its later join goes to us and we reply.
             [gen_server:cast({?MODULE, Node}, {member, Room, node(), S#state.username})
              || Room <- maps:keys(S#state.rooms)],
             S#state{peers = Peers#{Node => Name}}
