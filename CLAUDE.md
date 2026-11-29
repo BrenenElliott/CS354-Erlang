@@ -1,0 +1,60 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+Peer-to-peer instant messenger in Erlang/OTP with a wx GUI (solo CS354 class
+project). Must run with only Erlang installed: no rebar3, no make.
+
+## Commands
+
+- Build: `erl -make` (uses `Emakefile`; compiles `src/` and `test/` into `ebin/`)
+- Run: `erl -noshell -pa ebin -s chat start` (drop `-noshell` for a debug shell)
+- Run with login skipped: `erl -noshell -sname alice -setcookie cs354chat -pa ebin -s chat start`
+- All tests (exit code reflects result):
+  `erl -noshell -pa ebin -eval "halt(case eunit:test([chat_util, chat_store, chat_server], [verbose]) of ok -> 0; _ -> 1 end)."`
+- One module: replace the list with e.g. `[chat_store]`. A single test function:
+  `eunit:test({chat_store_tests, format_pads_time_and_shows_sender_test})`.
+
+## Architecture
+
+Five modules, minimal OTP (no `.app` file or supervisor by design):
+
+- `chat`: entry point. `start/0` spawns a runner (so `-s` returns and boot
+  finishes) that starts `chat_gui` and calls `init:stop()` when it exits.
+  `go_online/2` makes the VM a distributed node at runtime: it starts the epmd
+  binary from inside the Erlang install (epmd is **not** on PATH on Windows),
+  checks `net_adm:names()` for a taken name (`net_kernel:start` only returns a
+  generic `nodistribution` error for that), then calls `net_kernel:start` and
+  `erlang:set_cookie`.
+- `chat_gui`: a `wx_object` that owns the wx environment, the `chat_store` and
+  the peer list. Shows a modal login dialog, then the main frame, then starts
+  `chat_server` with **itself as subscriber**.
+- `chat_server`: a `gen_server` registered locally as `chat_server`, used for
+  networking only (it holds no history). It monitors nodes. On `nodeup`
+  it casts `{hello, Node, Username}` to `{chat_server, Node}`, and the
+  other side replies `hello_ack`. Only nodes that answer become peers, so
+  plain Erlang nodes are ignored. It sends `{chat_server, Event}` to the
+  subscriber, where Event is `{peer_up, Node, Name}`, `{peer_down, Node}`
+  or `{message, Node, Msg}`. `send/2` returns the outgoing Msg
+  (`{ok, Msg}` or `{error, offline, Msg}`), and the caller stores it.
+- `chat_store`: pure. History per conversation, unread counts and `format_message/1`.
+- `chat_util`: pure. `validate_username/1` and `parse_peer/2` (`bob` or `bob@host`).
+
+The message type is `#{dir => in | out, from, text, time => {H,M,S}, status => not_delivered}`.
+Conversations are keyed `{direct, Node}`, and `{room, Name}` is reserved for future group chat.
+Everything uses short names (`-sname` / `shortnames`).
+
+## Testing conventions
+
+- TDD with tests only at agreed seams: `chat_util` API, `chat_store` API, and
+  `chat_server` API plus subscriber events across real nodes. `chat_gui` has no
+  automated tests and is checked by hand.
+- `chat_server_tests` makes the test VM distributed itself (`chat:go_online`) and
+  starts peers with OTP's `peer` module. Two non-obvious points:
+  - `peer:call/4` fails with `noconnection` over a distribution connection, so
+    call peers with `erpc:call/4`. The exception is the `standard_io`
+    peer in the scan test, which keeps a peer that isn't already connected.
+  - eunit runs `foreach` setup in a different process from the test body, so each test
+    calls `start_alice()` itself so that relay pids forward to the test process.
+- On Windows, a daemonized epmd can inherit a shell pipe and hang `cmd | head`.
+  Redirect test output to a file instead of piping it.
