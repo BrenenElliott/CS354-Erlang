@@ -7,6 +7,7 @@
 %% {chat_server, Event}:
 %%   {peer_up, Node, Username}
 %%   {peer_down, Node}
+%%   {unreachable, Node}         (a connect/1 to Node failed)
 %%   {message, Node, Msg}        (Msg is a chat_store message, dir = in)
 -module(chat_server).
 -behaviour(gen_server).
@@ -31,26 +32,16 @@ stop() ->
         _ -> gen_server:stop(?MODULE)
     end.
 
-%% ok | {error, unreachable}. The handshake follows asynchronously.
+%% Returns ok at once. The subscriber later gets {peer_up, ...} if Node is
+%% a chat peer, or {unreachable, Node} if it can't be reached.
 connect(Node) ->
-    case net_adm:ping(Node) of
-        pong -> ok;
-        pang -> {error, unreachable}
-    end.
+    gen_server:cast(?MODULE, {connect, Node}).
 
-%% Connects to every node registered with epmd on this host. Chat nodes
-%% with the same cookie then handshake; others are silently skipped.
+%% Returns ok at once, then pings every other node registered with epmd on
+%% this host. Chat nodes with the same cookie handshake (peer_up); others
+%% are silently skipped.
 scan() ->
-    [_, Host] = string:split(atom_to_list(node()), "@"),
-    case net_adm:names() of
-        {ok, Names} ->
-            [net_adm:ping(list_to_atom(Name ++ "@" ++ Host))
-             || {Name, _Port} <- Names,
-                list_to_atom(Name ++ "@" ++ Host) =/= node()],
-            ok;
-        {error, _} ->
-            ok
-    end.
+    gen_server:cast(?MODULE, scan).
 
 %% [{Node, Username}] of online chat peers.
 peers() ->
@@ -80,9 +71,18 @@ handle_call({send, Node, Text}, _From, #state{username = Me} = S) ->
             gen_server:cast({?MODULE, Node}, {chat_msg, node(), Me, Text}),
             {reply, {ok, Msg}, S};
         false ->
-            {reply, {error, offline, Msg#{status => not_delivered}}, S}
+            {reply, {error, offline, chat_store:undelivered(Msg)}, S}
     end.
 
+handle_cast({connect, Node}, S) ->
+    ping(Node, fun() -> notify({unreachable, Node}, S) end),
+    {noreply, S};
+handle_cast(scan, S) ->
+    {Me, Host} = chat_util:split_node(node()),
+    Names = case net_adm:names() of {ok, Ns} -> Ns; {error, _} -> [] end,
+    [ping(chat_util:node_name(Name, Host), fun() -> ok end)
+     || {Name, _Port} <- Names, Name =/= Me],
+    {noreply, S};
 handle_cast({chat_msg, Node, Name, Text}, S) ->
     notify({message, Node, message(in, Name, Text)}, S),
     {noreply, S};
@@ -109,6 +109,16 @@ handle_info(_Other, S) ->
 %%--------------------------------------------------------------------
 %% internals
 
+%% Pings in its own process: a slow or unreachable node can take seconds,
+%% and must not block this server (or its callers). OnPang runs there.
+ping(Node, OnPang) ->
+    spawn(fun() ->
+                  case net_adm:ping(Node) of
+                      pong -> ok;
+                      pang -> OnPang()
+                  end
+          end).
+
 hello(Node, Username) ->
     gen_server:cast({?MODULE, Node}, {hello, node(), Username}).
 
@@ -124,7 +134,7 @@ add_peer(Node, Name, #state{peers = Peers} = S) ->
 %% receiver for `in`).
 message(Dir, From, Text) ->
     {_Date, Time} = calendar:local_time(),
-    #{dir => Dir, from => From, text => Text, time => Time}.
+    chat_store:message(Dir, From, Text, Time).
 
 notify(Event, #state{subscriber = Sub}) ->
     Sub ! {chat_server, Event}.

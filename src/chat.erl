@@ -21,38 +21,39 @@ run() ->
 
 %% Turns this (non-distributed) VM into the node Username@localhost-name
 %% with the given cookie. Must run before chat_server starts.
-%%   ok | {error, empty | too_long | bad_chars | name_taken | no_epmd
-%%                | no_distribution}
+%%   ok | {error, empty | too_long | bad_chars | empty_cookie | name_taken
+%%                | no_epmd | no_distribution}
 go_online(Username, Cookie) ->
-    case chat_util:validate_username(Username) of
-        ok -> start_distribution(Username, Cookie);
-        Error -> Error
+    maybe
+        ok ?= chat_util:validate_username(Username),
+        ok ?= check_cookie(Cookie),
+        {ok, Names} ?= epmd_names(),
+        ok ?= check_name_free(Username, Names),
+        ok ?= start_node(Username),
+        true = erlang:set_cookie(list_to_atom(Cookie)),
+        ok
     end.
 
-start_distribution(Username, Cookie) ->
-    case ensure_epmd() of
-        ok -> start_node(Username, Cookie);
-        Error -> Error
+check_cookie("") -> {error, empty_cookie};
+check_cookie(_) -> ok.
+
+check_name_free(Username, Names) ->
+    case lists:keymember(Username, 1, Names) of
+        true -> {error, name_taken};
+        false -> ok
     end.
 
-start_node(Username, Cookie) ->
-    case name_taken(Username) of
-        true ->
-            {error, name_taken};
-        false ->
-            case net_kernel:start([list_to_atom(Username), shortnames]) of
-                {ok, _} ->
-                    erlang:set_cookie(list_to_atom(Cookie)),
-                    ok;
-                {error, _} ->
-                    {error, no_distribution}
-            end
+start_node(Username) ->
+    case net_kernel:start([list_to_atom(Username), shortnames]) of
+        {ok, _} -> ok;
+        {error, _} -> {error, no_distribution}
     end.
 
-name_taken(Username) ->
+%% Names registered with this host's epmd, starting epmd first if needed.
+epmd_names() ->
     case net_adm:names() of
-        {ok, Names} -> lists:keymember(Username, 1, Names);
-        {error, _} -> false
+        {ok, Names} -> {ok, Names};
+        {error, _} -> start_epmd()
     end.
 
 %% epmd is not normally on PATH on Windows (only erl/erlc are), so look in
@@ -60,15 +61,12 @@ name_taken(Username) ->
 %% /usr/bin). "-daemon" returns at once; it exits non-zero if an epmd is
 %% already running, which is fine. If epmd still isn't up afterwards,
 %% net_kernel:start fails and go_online returns no_distribution.
-ensure_epmd() ->
-    case net_adm:names() of
-        {ok, _} ->
-            ok;
-        {error, _} ->
-            case chat_util:find_epmd(epmd_dirs()) of
-                {ok, Exe} -> run_epmd(Exe);
-                Error -> Error
-            end
+start_epmd() ->
+    maybe
+        {ok, Exe} ?= chat_util:find_epmd(epmd_dirs()),
+        ok ?= run_epmd(Exe),
+        %% A freshly started epmd has no names registered yet.
+        {ok, []}
     end.
 
 epmd_dirs() ->

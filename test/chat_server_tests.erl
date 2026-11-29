@@ -1,4 +1,4 @@
-%% Seam 5: chat_server across real nodes.
+%% chat_server across real nodes.
 %%
 %% The test node ("alice") becomes distributed in setup and runs a
 %% chat_server; other chat nodes are started with OTP's `peer` module.
@@ -67,6 +67,7 @@ non_chat_nodes_are_not_peers(_) ->
         {_, Plain} = start_plain_peer(),
         ?assertEqual(ok, chat_server:connect(Plain)),
         ?assertEqual({nothing_seen_by, alice}, saw(alice)),
+        ?assert(lists:member(Plain, nodes())),
         ?assertEqual([], chat_server:peers())
     end.
 
@@ -90,9 +91,10 @@ scan_finds_chat_nodes_on_this_host(_) ->
 connecting_to_a_missing_node_is_unreachable(_) ->
     fun() ->
         start_alice(),
-        [_, Host] = string:split(atom_to_list(node()), "@"),
-        Ghost = list_to_atom("nobody_here@" ++ Host),
-        ?assertEqual({error, unreachable}, chat_server:connect(Ghost))
+        {_, Host} = chat_util:split_node(node()),
+        Ghost = chat_util:node_name("nobody_here", Host),
+        ?assertEqual(ok, chat_server:connect(Ghost)),
+        ?assertEqual({unreachable, Ghost}, saw(alice))
     end.
 
 %%--------------------------------------------------------------------

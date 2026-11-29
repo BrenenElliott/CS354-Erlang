@@ -5,8 +5,14 @@
 %% A message is #{dir => in | out, from => string(), text => string(),
 %%                time => {H, M, S}, status => not_delivered (optional)}.
 -module(chat_store).
--export([new/0, add_message/3, history/2, unread/2, mark_read/2,
+-export([message/4, undelivered/1, new/0, add_message/3, history/2, unread/2, mark_read/2,
          format_message/1]).
+
+message(Dir, From, Text, Time) ->
+    #{dir => Dir, from => From, text => Text, time => Time}.
+
+undelivered(Msg) ->
+    Msg#{status => not_delivered}.
 
 new() ->
     #{history => #{}, unread => #{}}.

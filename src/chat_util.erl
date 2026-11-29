@@ -1,6 +1,7 @@
 %% Pure helpers: username validation, peer-name parsing and finding epmd.
 -module(chat_util).
--export([validate_username/1, parse_peer/2, find_epmd/1]).
+-export([validate_username/1, parse_peer/2, split_node/1, node_name/2,
+         find_epmd/1]).
 
 -define(MAX_NAME_LEN, 32).
 
@@ -27,9 +28,18 @@ parse_peer(Input, LocalHost) ->
 
 make_node(Name, Host) ->
     case {validate_username(Name), valid_host(Host)} of
-        {ok, true} -> {ok, list_to_atom(Name ++ "@" ++ Host)};
+        {ok, true} -> {ok, node_name(Name, Host)};
         _ -> {error, bad_peer}
     end.
+
+%% 'bob@host' -> {"bob", "host"}
+split_node(Node) ->
+    [Name, Host] = string:split(atom_to_list(Node), "@"),
+    {Name, Host}.
+
+%% ("bob", "host") -> 'bob@host'
+node_name(Name, Host) ->
+    list_to_atom(Name ++ "@" ++ Host).
 
 %% Returns the path of the first epmd executable found in Dirs, in order.
 find_epmd([]) ->

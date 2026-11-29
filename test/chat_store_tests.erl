@@ -7,7 +7,7 @@
 msg(Dir, From, Text) ->
     #{dir => Dir, from => From, text => Text, time => {12, 0, 0}}.
 
-%% Seam 3: chat_store public API
+%% chat_store public API
 
 new_store_has_empty_history_test() ->
     ?assertEqual([], chat_store:history(?BOB, chat_store:new())).
@@ -40,7 +40,18 @@ mark_read_resets_only_that_conversation_test() ->
     %% history is untouched by reading
     ?assertEqual(1, length(chat_store:history(?BOB, S3))).
 
-%% Seam 4: chat_store:format_message/1
+%% chat_store:message/4 and undelivered/1
+
+message_builds_a_message_test() ->
+    ?assertEqual(#{dir => in, from => "bob", text => "hi", time => {9, 5, 0}},
+                 chat_store:message(in, "bob", "hi", {9, 5, 0})).
+
+undelivered_messages_are_shown_as_not_delivered_test() ->
+    M = chat_store:undelivered(chat_store:message(out, "alice", "hi", {8, 0, 0})),
+    ?assertEqual("[08:00] alice: hi (not delivered)",
+                 flat(chat_store:format_message(M))).
+
+%% chat_store:format_message/1
 
 format_pads_time_and_shows_sender_test() ->
     M = #{dir => in, from => "bob", text => "hey", time => {9, 5, 59}},

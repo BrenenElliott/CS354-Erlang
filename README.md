@@ -6,7 +6,7 @@ to each other directly over Distributed Erlang.
 
 ## Requirements
 
-- Erlang/OTP with the `wx` application (included in the standard
+- Erlang/OTP **27 or later** with the `wx` application (included in the standard
   Windows/macOS installers; on Linux install your distro's `erlang-wx`
   package). Nothing else: no rebar3, make or extra libraries.
 - `erl` on your PATH.

@@ -18,10 +18,8 @@
 -define(ID_SEND, 103).
 
 -record(state, {frame, peer_list, history, input, connect_input,
-                username,
                 store,                %% chat_store
                 peers = #{},          %% Node => #{name, online}
-                order = [],           %% Nodes in list-box order
                 selected}).           %% Node | undefined
 
 %% {ok, Pid} | {error, cancelled}
@@ -49,39 +47,41 @@ init([]) ->
 
 handle_event(#wx{event = #wxClose{}}, S) ->
     {stop, normal, S};
+%% Each text box shares its button's ID, so Enter and a click are one event.
 handle_event(#wx{id = ?ID_CONNECT}, S) ->
-    {noreply, do_connect(S)};
-handle_event(#wx{obj = Obj, event = #wxCommand{type = command_text_enter}},
-             #state{connect_input = Obj} = S) ->
     {noreply, do_connect(S)};
 handle_event(#wx{id = ?ID_REFRESH}, S) ->
     chat_server:scan(),
-    status(S, "Scanned this computer for chat peers."),
+    status(S, "Scanning this computer for chat peers..."),
     {noreply, S};
 handle_event(#wx{id = ?ID_SEND}, S) ->
-    {noreply, do_send(S)};
-handle_event(#wx{event = #wxCommand{type = command_text_enter}}, S) ->
     {noreply, do_send(S)};
 handle_event(#wx{event = #wxCommand{type = command_listbox_selected,
                                      commandInt = Index}}, S)
   when Index >= 0 ->
-    {noreply, select(lists:nth(Index + 1, S#state.order), S)};
+    {noreply, select(wxListBox:getClientData(S#state.peer_list, Index), S)};
 handle_event(_Ev, S) ->
     {noreply, S}.
 
 handle_info({chat_server, {peer_up, Node, Name}}, S) ->
     status(S, Name ++ " is online."),
-    Peers = (S#state.peers)#{Node => #{name => Name, online => true}},
-    {noreply, refresh_peer_list(S#state{peers = Peers})};
+    S1 = S#state{peers = (S#state.peers)#{Node => #{name => Name, online => true}}},
+    refresh_peer_list(S1),
+    {noreply, S1};
 handle_info({chat_server, {peer_down, Node}}, #state{peers = Peers} = S) ->
     case Peers of
         #{Node := #{name := Name} = P} ->
             status(S, Name ++ " went offline."),
             S1 = S#state{peers = Peers#{Node := P#{online := false}}},
-            {noreply, refresh_peer_list(S1)};
+            refresh_peer_list(S1),
+            {noreply, S1};
         _ ->
             {noreply, S}
     end;
+handle_info({chat_server, {unreachable, Node}}, S) ->
+    status(S, "Could not reach " ++ atom_to_list(Node)
+              ++ " (wrong name, or a different cookie?)."),
+    {noreply, S};
 handle_info({chat_server, {message, Node, Msg}}, S) ->
     Store = chat_store:add_message(conv(Node), Msg, S#state.store),
     S1 = S#state{store = Store},
@@ -90,7 +90,8 @@ handle_info({chat_server, {message, Node, Msg}}, S) ->
             append_line(S1, Msg),
             {noreply, S1#state{store = chat_store:mark_read(conv(Node), Store)}};
         _ ->
-            {noreply, refresh_peer_list(S1)}
+            refresh_peer_list(S1),
+            {noreply, S1}
     end;
 handle_info(_Msg, S) ->
     {noreply, S}.
@@ -111,7 +112,7 @@ terminate(_Reason, _S) ->
 login_or_existing_node() ->
     case is_alive() of
         true ->
-            [Name, _Host] = string:split(atom_to_list(node()), "@"),
+            {Name, _Host} = chat_util:split_node(node()),
             {ok, Name};
         false ->
             login()
@@ -146,7 +147,7 @@ login_loop(D, NameCtrl, CookieCtrl, Err) ->
         ?wxID_OK ->
             Name = string:trim(wxTextCtrl:getValue(NameCtrl)),
             Cookie = string:trim(wxTextCtrl:getValue(CookieCtrl)),
-            case try_login(Name, Cookie) of
+            case chat:go_online(Name, Cookie) of
                 ok ->
                     {ok, Name};
                 {error, Reason} ->
@@ -157,9 +158,6 @@ login_loop(D, NameCtrl, CookieCtrl, Err) ->
         _ ->
             cancelled
     end.
-
-try_login(_Name, "") -> {error, empty_cookie};
-try_login(Name, Cookie) -> chat:go_online(Name, Cookie).
 
 login_error(empty) -> "Please enter a username.";
 login_error(too_long) -> "Usernames can be at most 32 characters.";
@@ -178,7 +176,7 @@ build_window(Username) ->
     P = wxPanel:new(F),
 
     %% Top row: [connect input] [Connect] [Refresh]
-    ConnInput = wxTextCtrl:new(P, ?wxID_ANY, [{style, ?wxTE_PROCESS_ENTER}]),
+    ConnInput = wxTextCtrl:new(P, ?ID_CONNECT, [{style, ?wxTE_PROCESS_ENTER}]),
     wxTextCtrl:setToolTip(ConnInput, "bob  or  bob@HOSTNAME"),
     ConnBtn = wxButton:new(P, ?ID_CONNECT, [{label, "Connect"}]),
     RefreshBtn = wxButton:new(P, ?ID_REFRESH, [{label, "Refresh"}]),
@@ -194,7 +192,7 @@ build_window(Username) ->
     History = wxTextCtrl:new(P, ?wxID_ANY,
                              [{style, ?wxTE_MULTILINE bor ?wxTE_READONLY
                                       bor ?wxTE_RICH2}]),
-    Input = wxTextCtrl:new(P, ?wxID_ANY, [{style, ?wxTE_PROCESS_ENTER}]),
+    Input = wxTextCtrl:new(P, ?ID_SEND, [{style, ?wxTE_PROCESS_ENTER}]),
     SendBtn = wxButton:new(P, ?ID_SEND, [{label, "Send"}]),
     InputRow = wxBoxSizer:new(?wxHORIZONTAL),
     wxSizer:add(InputRow, Input, [{proportion, 1}]),
@@ -226,25 +224,20 @@ build_window(Username) ->
     wxFrame:show(F),
     S = #state{frame = F, peer_list = PeerList, history = History,
                input = Input, connect_input = ConnInput,
-               username = Username, store = chat_store:new()},
+               store = chat_store:new()},
     status(S, "Signed in as " ++ Username ++ ". Select a peer to chat."),
     S.
 
 do_connect(#state{connect_input = Ctrl} = S) ->
-    [_, Host] = string:split(atom_to_list(node()), "@"),
+    {_, Host} = chat_util:split_node(node()),
     case chat_util:parse_peer(wxTextCtrl:getValue(Ctrl), Host) of
         {ok, Node} when Node =:= node() ->
             status(S, "That's you!");
         {ok, Node} ->
-            case chat_server:connect(Node) of
-                ok ->
-                    wxTextCtrl:clear(Ctrl),
-                    status(S, "Connected to " ++ atom_to_list(Node)
-                              ++ " - waiting for it to answer as a chat peer.");
-                {error, unreachable} ->
-                    status(S, "Could not reach " ++ atom_to_list(Node)
-                              ++ " (wrong name, or a different cookie?).")
-            end;
+            %% The result arrives later as peer_up or unreachable.
+            ok = chat_server:connect(Node),
+            status(S, "Connecting to " ++ atom_to_list(Node)
+                      ++ "... it will be listed if it is a chat peer.");
         {error, _} ->
             status(S, "Enter a peer like  bob  or  bob@HOSTNAME.")
     end,
@@ -278,23 +271,28 @@ select(Node, S) ->
     wxTextCtrl:showPosition(S1#state.history,
                             wxTextCtrl:getLastPosition(S1#state.history)),
     wxWindow:setFocus(S1#state.input),
-    refresh_peer_list(S1).
+    refresh_peer_list(S1),
+    S1.
 
 append_line(#state{history = H}, Msg) ->
     Prefix = case wxTextCtrl:getLastPosition(H) of 0 -> ""; _ -> "\n" end,
     wxTextCtrl:appendText(H, Prefix ++ chat_store:format_message(Msg)).
 
-%% Re-renders the peer list (sorted by name) and keeps the selection.
-refresh_peer_list(#state{peer_list = LB, peers = Peers, store = Store} = S) ->
-    Order = [N || {_, N} <- lists:sort([{maps:get(name, P), N}
-                                         || {N, P} <- maps:to_list(Peers)])],
-    Labels = [peer_label(N, maps:get(N, Peers), Store) || N <- Order],
-    wxListBox:set(LB, Labels),
-    case index_of(S#state.selected, Order) of
-        0 -> ok;
-        I -> wxListBox:setSelection(LB, I - 1)
-    end,
-    S#state{order = Order}.
+%% Re-renders the peer list (sorted by name) and keeps the selection. Each
+%% item carries its Node as client data, read back on selection.
+refresh_peer_list(#state{peer_list = LB, peers = Peers, store = Store,
+                         selected = Selected}) ->
+    Sorted = lists:sort([{Name, N} || {N, #{name := Name}} <- maps:to_list(Peers)]),
+    wxListBox:clear(LB),
+    lists:foreach(
+      fun({I, {_, N}}) ->
+              wxListBox:append(LB, peer_label(N, maps:get(N, Peers), Store), N),
+              case N of
+                  Selected -> wxListBox:setSelection(LB, I);
+                  _ -> ok
+              end
+      end,
+      lists:enumerate(0, Sorted)).
 
 peer_label(Node, #{name := Name, online := Online}, Store) ->
     Unread = case chat_store:unread(conv(Node), Store) of
@@ -303,11 +301,6 @@ peer_label(Node, #{name := Name, online := Online}, Store) ->
              end,
     Offline = case Online of true -> ""; false -> " (offline)" end,
     Name ++ Unread ++ Offline.
-
-index_of(X, L) -> index_of(X, L, 1).
-index_of(_, [], _) -> 0;
-index_of(X, [X | _], I) -> I;
-index_of(X, [_ | T], I) -> index_of(X, T, I + 1).
 
 conv(Node) -> {direct, Node}.
 

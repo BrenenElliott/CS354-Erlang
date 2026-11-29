@@ -1,7 +1,7 @@
 -module(chat_util_tests).
 -include_lib("eunit/include/eunit.hrl").
 
-%% Seam 1: chat_util:validate_username/1
+%% chat_util:validate_username/1
 
 accepts_letters_digits_underscore_dash_test() ->
     ?assertEqual(ok, chat_util:validate_username("alice")),
@@ -19,7 +19,7 @@ rejects_names_longer_than_32_test() ->
     ?assertEqual(ok, chat_util:validate_username(lists:duplicate(32, $a))),
     ?assertEqual({error, too_long}, chat_util:validate_username(lists:duplicate(33, $a))).
 
-%% Seam 2: chat_util:parse_peer/2
+%% chat_util:parse_peer/2
 
 bare_name_gets_local_host_test() ->
     ?assertEqual({ok, 'bob@DESKTOP'}, chat_util:parse_peer("bob", "DESKTOP")).
@@ -38,7 +38,15 @@ malformed_input_is_rejected_test() ->
     ?assertMatch({error, _}, chat_util:parse_peer("b ob", "DESKTOP")),
     ?assertMatch({error, _}, chat_util:parse_peer("a@b@c", "DESKTOP")).
 
-%% Seam 3: chat_util:find_epmd/1
+%% chat_util:split_node/1 and node_name/2
+
+split_node_gives_name_and_host_test() ->
+    ?assertEqual({"bob", "DESKTOP"}, chat_util:split_node('bob@DESKTOP')).
+
+node_name_joins_name_and_host_test() ->
+    ?assertEqual('bob@DESKTOP', chat_util:node_name("bob", "DESKTOP")).
+
+%% chat_util:find_epmd/1
 
 %% stdlib's directory ships with every install and never holds epmd.
 no_epmd_in_any_dir_is_an_error_test() ->
