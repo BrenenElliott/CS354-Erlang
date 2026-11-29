@@ -5,6 +5,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Peer-to-peer instant messenger in Erlang/OTP with a wx GUI (solo CS354 class
 project). Must run with only Erlang installed: no rebar3, no make.
 
+**`docs/SPEC.md` holds the agreed requirements, the decisions with their
+reasons, acceptance criteria, test seams and what's out of scope.** Review
+code against it. Before adding a feature, update the spec, and agree any
+new test seams with the user before writing tests at them.
+
 ## Commands
 
 - Build: `erl -make` (uses `Emakefile`; compiles `src/` and `test/` into `ebin/`)
