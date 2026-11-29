@@ -1,6 +1,23 @@
 %% Entry point and node start-up.
 -module(chat).
--export([go_online/2]).
+-export([start/0, go_online/2]).
+
+%% Called via `erl -pa ebin -s chat start`. Returns at once (so the boot
+%% sequence can finish); the GUI runs in its own process and the VM
+%% stops when the window is closed or the login is cancelled.
+start() ->
+    spawn(fun run/0),
+    ok.
+
+run() ->
+    case chat_gui:start() of
+        {ok, Pid} ->
+            Ref = monitor(process, Pid),
+            receive {'DOWN', Ref, process, Pid, _} -> ok end;
+        {error, _} ->
+            ok
+    end,
+    init:stop().
 
 %% Turns this (non-distributed) VM into the node Username@localhost-name
 %% with the given cookie. Must run before chat_server starts.
