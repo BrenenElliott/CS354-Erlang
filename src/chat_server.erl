@@ -6,7 +6,7 @@
 %% Erlang nodes are ignored.
 %%
 %% Rooms: each member keeps its own member list. join/1 casts
-%% {join, Room, Me, Name} to every peer, and members reply {member, ...};
+%% {joined, Room, Me, Name} to every peer, and members reply {member, ...};
 %% after each handshake both sides send {member, ...} for their rooms.
 %% Room messages are cast directly to every other member.
 %%
@@ -17,7 +17,7 @@
 %%   {unreachable, Node}               (a connect/1 to Node failed)
 %%   {message, Conv, FromNode, Msg}    (Msg is a chat_store message, dir = in)
 %%   {room_join, Room, Node, Username}
-%%   {room_leave, Room, Node}          (left, or its node went down)
+%%   {room_leave, Room, Node, Username} (left, or its node went down)
 -module(chat_server).
 -behaviour(gen_server).
 
@@ -91,26 +91,17 @@ handle_call(peers, _From, S) ->
     {reply, lists:sort(maps:to_list(S#state.peers)), S};
 handle_call({members, Room}, _From, S) ->
     {reply, lists:sort(maps:to_list(maps:get(Room, S#state.rooms, #{}))), S};
-handle_call({send, {direct, Node}, Text}, _From, #state{username = Me} = S) ->
-    Msg = message(out, Me, Text),
-    case maps:is_key(Node, S#state.peers) of
-        true ->
-            gen_server:cast({?MODULE, Node}, {chat_msg, node(), Me, Text}),
+handle_call({send, Conv, Text}, _From, S) ->
+    Msg = message(out, S#state.username, Text),
+    case recipients(Conv, Text, S) of
+        {ok, Nodes, Wire} ->
+            cast_all(Nodes, Wire),
             {reply, {ok, Msg}, S};
-        false ->
-            {reply, {error, offline, chat_store:undelivered(Msg)}, S}
-    end;
-handle_call({send, {room, Room}, Text}, _From, #state{username = Me} = S) ->
-    Msg = message(out, Me, Text),
-    case S#state.rooms of
-        #{Room := Members} ->
-            [gen_server:cast({?MODULE, N}, {room_msg, Room, node(), Me, Text})
-             || N <- maps:keys(Members)],
-            {reply, {ok, Msg}, S};
-        _ ->
-            {reply, {error, not_member, chat_store:undelivered(Msg)}, S}
+        {error, Why} ->
+            {reply, {error, Why, chat_store:undelivered(Msg)}, S}
     end.
 
+%% Commands from our own API.
 handle_cast({connect, Node}, S) ->
     ping(Node, fun() -> notify({unreachable, Node}, S) end),
     {noreply, S};
@@ -120,34 +111,36 @@ handle_cast(scan, S) ->
     [ping(chat_util:node_name(Name, Host), fun() -> ok end)
      || {Name, _Port} <- Names, Name =/= Me],
     {noreply, S};
-handle_cast({chat_msg, Node, Name, Text}, S) ->
-    notify({message, {direct, Node}, Node, message(in, Name, Text)}, S),
-    {noreply, S};
+handle_cast({join, Room}, #state{rooms = Rooms} = S) ->
+    cast_all(maps:keys(S#state.peers), {joined, Room, node(), S#state.username}),
+    case Rooms of
+        #{Room := _} -> {noreply, S};
+        _ -> {noreply, S#state{rooms = Rooms#{Room => #{}}}}
+    end;
+handle_cast({leave, Room}, #state{rooms = Rooms} = S) ->
+    cast_all(maps:keys(maps:get(Room, Rooms, #{})), {left, Room, node()}),
+    {noreply, S#state{rooms = maps:remove(Room, Rooms)}};
+%% Messages from other chat nodes.
 handle_cast({hello, Node, Name}, S) ->
-    gen_server:cast({?MODULE, Node}, {hello_ack, node(), S#state.username}),
+    cast(Node, {hello_ack, node(), S#state.username}),
     {noreply, add_peer(Node, Name, S)};
 handle_cast({hello_ack, Node, Name}, S) ->
     {noreply, add_peer(Node, Name, S)};
-handle_cast({join, Room}, #state{rooms = Rooms, username = Me} = S) ->
-    [gen_server:cast({?MODULE, N}, {join, Room, node(), Me})
-     || N <- maps:keys(S#state.peers)],
-    {noreply, S#state{rooms = maps:merge(#{Room => #{}}, Rooms)}};
+handle_cast({chat_msg, Node, Name, Text}, S) ->
+    notify({message, {direct, Node}, Node, message(in, Name, Text)}, S),
+    {noreply, S};
 %% Another node joined Room: if we are in it, add them and say we're here.
-handle_cast({join, Room, Node, Name}, S) ->
+handle_cast({joined, Room, Node, Name}, S) ->
     case maps:is_key(Room, S#state.rooms) of
         true ->
-            gen_server:cast({?MODULE, Node}, {member, Room, node(), S#state.username}),
+            cast(Node, member_msg(Room, S)),
             {noreply, add_member(Room, Node, Name, S)};
         false ->
             {noreply, S}
     end;
 handle_cast({member, Room, Node, Name}, S) ->
     {noreply, add_member(Room, Node, Name, S)};
-handle_cast({leave, Room}, #state{rooms = Rooms} = S) ->
-    [gen_server:cast({?MODULE, N}, {leave, Room, node()})
-     || N <- maps:keys(maps:get(Room, Rooms, #{}))],
-    {noreply, S#state{rooms = maps:remove(Room, Rooms)}};
-handle_cast({leave, Room, Node}, S) ->
+handle_cast({left, Room, Node}, S) ->
     {noreply, remove_member(Room, Node, S)};
 %% Dropped if we aren't in Room (e.g. it was sent just as we left).
 handle_cast({room_msg, Room, Node, Name, Text}, S) ->
@@ -160,21 +153,34 @@ handle_cast({room_msg, Room, Node, Name, Text}, S) ->
 handle_info({nodeup, Node}, S) ->
     hello(Node, S#state.username),
     {noreply, S};
-handle_info({nodedown, Node}, #state{peers = Peers} = S) ->
-    case maps:is_key(Node, Peers) of
-        true ->
-            S1 = lists:foldl(fun(Room, Acc) -> remove_member(Room, Node, Acc) end,
-                             S, maps:keys(S#state.rooms)),
+handle_info({nodedown, Node}, S) ->
+    S1 = lists:foldl(fun(Room, Acc) -> remove_member(Room, Node, Acc) end,
+                     S, maps:keys(S#state.rooms)),
+    case maps:take(Node, S1#state.peers) of
+        {_Name, Peers} ->
             notify({peer_down, Node}, S1),
-            {noreply, S1#state{peers = maps:remove(Node, Peers)}};
-        false ->
-            {noreply, S}
+            {noreply, S1#state{peers = Peers}};
+        error ->
+            {noreply, S1}
     end;
 handle_info(_Other, S) ->
     {noreply, S}.
 
 %%--------------------------------------------------------------------
 %% internals
+
+%% Who a message to Conv goes to, and what is cast to them.
+recipients({direct, Node}, Text, #state{peers = Peers} = S)
+  when is_map_key(Node, Peers) ->
+    {ok, [Node], {chat_msg, node(), S#state.username, Text}};
+recipients({direct, _}, _Text, _S) ->
+    {error, offline};
+recipients({room, Room}, Text, #state{rooms = Rooms} = S)
+  when is_map_key(Room, Rooms) ->
+    {ok, maps:keys(map_get(Room, Rooms)),
+     {room_msg, Room, node(), S#state.username, Text}};
+recipients({room, _}, _Text, _S) ->
+    {error, not_member}.
 
 %% Pings in its own process: a slow or unreachable node can take seconds,
 %% and must not block this server (or its callers). OnPang runs there.
@@ -187,7 +193,7 @@ ping(Node, OnPang) ->
           end).
 
 hello(Node, Username) ->
-    gen_server:cast({?MODULE, Node}, {hello, node(), Username}).
+    cast(Node, {hello, node(), Username}).
 
 add_peer(Node, Name, #state{peers = Peers} = S) ->
     case maps:is_key(Node, Peers) of
@@ -204,8 +210,7 @@ add_peer(Node, Name, #state{peers = Peers} = S) ->
             %% the peer ahead of these casts, and messages between two
             %% processes keep their order. If the peer isn't in Room yet
             %% and drops the cast, its later join goes to us and we reply.
-            [gen_server:cast({?MODULE, Node}, {member, Room, node(), S#state.username})
-             || Room <- maps:keys(S#state.rooms)],
+            [cast(Node, member_msg(Room, S)) || Room <- maps:keys(S#state.rooms)],
             S#state{peers = Peers#{Node => Name}}
     end.
 
@@ -221,11 +226,21 @@ add_member(Room, Node, Name, #state{rooms = Rooms} = S) ->
 
 remove_member(Room, Node, #state{rooms = Rooms} = S) ->
     case Rooms of
-        #{Room := #{Node := _} = Members} ->
-            notify({room_leave, Room, Node}, S),
+        #{Room := #{Node := Name} = Members} ->
+            notify({room_leave, Room, Node, Name}, S),
             S#state{rooms = Rooms#{Room := maps:remove(Node, Members)}};
         _ -> S
     end.
+
+%% "We are in Room", sent to a node that may share it.
+member_msg(Room, S) ->
+    {member, Room, node(), S#state.username}.
+
+cast(Node, Msg) ->
+    gen_server:cast({?MODULE, Node}, Msg).
+
+cast_all(Nodes, Msg) ->
+    lists:foreach(fun(N) -> cast(N, Msg) end, Nodes).
 
 %% Timestamped with local time where it is created (sender for `out`,
 %% receiver for `in`).

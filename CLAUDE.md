@@ -45,7 +45,7 @@ Five modules, minimal OTP (no `.app` file or supervisor by design):
   plain Erlang nodes are ignored. It sends `{chat_server, Event}` to the
   subscriber, where Event is `{peer_up, Node, Name}`, `{peer_down, Node}`,
   `{unreachable, Node}`, `{message, Conv, FromNode, Msg}`,
-  `{room_join, Room, Node, Name}` or `{room_leave, Room, Node}` (sent for a
+  `{room_join, Room, Node, Name}` or `{room_leave, Room, Node, Name}` (sent for a
   leave and also when a member's node goes down). `connect/1`, `scan/0`,
   `join/1` and `leave/1` are casts that return `ok` at once. Each ping runs
   in its own spawned process, because a ping can block for seconds and must
@@ -54,21 +54,26 @@ Five modules, minimal OTP (no `.app` file or supervisor by design):
   the caller stores it.
 - Rooms: each member keeps its own copy of the member list in `#state.rooms`
   (`Room => #{Node => Name}`, only for rooms we're in). `join` casts
-  `{join, Room, Me, Name}` to every peer, and members reply `{member, ...}`.
-  After each handshake (`add_peer`), both sides send `{member, ...}` for
-  their rooms. Room messages (`room_msg`) are cast directly to each other
-  member and dropped by a node that isn't in the room. Room names are strings.
+  `{joined, Room, Me, Name}` to every peer, and members reply `{member, ...}`;
+  `leave` casts `{left, Room, Me}` to the members. After each handshake
+  (`add_peer`), both sides send `{member, ...}` for their rooms. Room
+  messages (`room_msg`) are cast directly to each other member and dropped
+  by a node that isn't in the room. Room names are strings. Wire messages
+  between nodes never reuse a tag of a local command (`{join, Room}`,
+  `{leave, Room}`), and `recipients/3` is the one place that decides who a
+  `send` goes to.
 - `chat_store`: pure. Owns the message type (`message/4`, `undelivered/1`),
   history per conversation, unread counts and `format_message/1`.
-- `chat_util`: helpers. `validate_username/1`, `parse_peer/2` (`bob`,
-  `bob@host`, or `#room` → `{room, Name}`), `split_node/1` and `node_name/2` are pure; use the last two
+- `chat_util`: helpers. `validate_username/1`, `parse_target/2` (Connect
+  box → conversation key: `bob` or `bob@host` → `{direct, Node}`, `#room` → `{room, Name}`), `split_node/1` and `node_name/2` are pure; use the last two
   for all node-name splitting and joining. `find_epmd/1` returns the first
   epmd in a list of directories, and it reads the filesystem.
 - In `chat_gui`, each text box shares its button's wx ID, so Enter and a
   click arrive as the same event. List items carry their conversation key
   as wx client data, and `selected` is a conversation key. Rooms are listed
   above peers. `#state.rooms` is `Room => Joined`, so a room you've left
-  stays listed as `(left)`.
+  stays listed as `(left)`. `refresh/1` redraws the list and the Leave
+  button together from state; `joined_room/1` decides whether Leave applies.
 
 The message type is `#{dir => in | out, from, text, time => {H,M,S}, status => not_delivered}`.
 Conversations are keyed `{direct, Node}` or `{room, Name}`, and that key is

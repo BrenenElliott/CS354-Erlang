@@ -70,14 +70,14 @@ handle_event(_Ev, S) ->
 handle_info({chat_server, {peer_up, Node, Name}}, S) ->
     status(S, Name ++ " is online."),
     S1 = S#state{peers = (S#state.peers)#{Node => #{name => Name, online => true}}},
-    refresh_peer_list(S1),
+    refresh(S1),
     {noreply, S1};
 handle_info({chat_server, {peer_down, Node}}, #state{peers = Peers} = S) ->
     case Peers of
         #{Node := #{name := Name} = P} ->
             status(S, Name ++ " went offline."),
             S1 = S#state{peers = Peers#{Node := P#{online := false}}},
-            refresh_peer_list(S1),
+            refresh(S1),
             {noreply, S1};
         _ ->
             {noreply, S}
@@ -94,14 +94,14 @@ handle_info({chat_server, {message, Conv, _From, Msg}}, S) ->
             append_line(S1, Msg),
             {noreply, S1#state{store = chat_store:mark_read(Conv, Store)}};
         _ ->
-            refresh_peer_list(S1),
+            refresh(S1),
             {noreply, S1}
     end;
 handle_info({chat_server, {room_join, Room, _Node, Name}}, S) ->
     status(S, Name ++ " joined #" ++ Room ++ "."),
     {noreply, S};
-handle_info({chat_server, {room_leave, Room, Node}}, S) ->
-    status(S, peer_name(Node, S) ++ " left #" ++ Room ++ "."),
+handle_info({chat_server, {room_leave, Room, _Node, Name}}, S) ->
+    status(S, Name ++ " left #" ++ Room ++ "."),
     {noreply, S};
 handle_info(_Msg, S) ->
     {noreply, S}.
@@ -244,16 +244,17 @@ build_window(Username) ->
 
 do_connect(#state{connect_input = Ctrl} = S) ->
     {_, Host} = chat_util:split_node(node()),
-    case chat_util:parse_peer(wxTextCtrl:getValue(Ctrl), Host) of
+    Me = node(),
+    case chat_util:parse_target(wxTextCtrl:getValue(Ctrl), Host) of
         {ok, {room, Room}} ->
             %% Other members arrive later as room_join events.
             ok = chat_server:join(Room),
             wxTextCtrl:clear(Ctrl),
             select({room, Room}, S#state{rooms = (S#state.rooms)#{Room => true}});
-        {ok, Node} when Node =:= node() ->
+        {ok, {direct, Me}} ->
             status(S, "That's you!"),
             S;
-        {ok, Node} ->
+        {ok, {direct, Node}} ->
             %% The result arrives later as peer_up or unreachable.
             ok = chat_server:connect(Node),
             status(S, "Connecting to " ++ atom_to_list(Node)
@@ -277,29 +278,28 @@ do_send(#state{selected = Conv, input = Input} = S) ->
         Text ->
             Msg = case chat_server:send(Conv, Text) of
                       {ok, M} -> M;
-                      {error, offline, M} ->
-                          status(S, "Not delivered: that peer is offline."),
-                          M;
-                      {error, not_member, M} ->
-                          status(S, "Not delivered: you left this room. "
-                                    "Type its #name above to rejoin."),
-                          M
+                      {error, Why, M} -> status(S, send_error(Why)), M
                   end,
             wxTextCtrl:clear(Input),
             append_line(S, Msg),
             S#state{store = chat_store:add_message(Conv, Msg, S#state.store)}
     end.
 
-do_leave(#state{selected = {room, Room}, rooms = Rooms} = S)
-  when map_get(Room, Rooms) =:= true ->
-    ok = chat_server:leave(Room),
-    status(S, "You left #" ++ Room ++ "."),
-    S1 = S#state{rooms = (S#state.rooms)#{Room := false}},
-    wxButton:disable(S#state.leave_btn),
-    refresh_peer_list(S1),
-    S1;
+send_error(offline) -> "Not delivered: that peer is offline.";
+send_error(not_member) ->
+    "Not delivered: you left this room. Type its #name above to rejoin.".
+
 do_leave(S) ->
-    S.
+    case joined_room(S) of
+        {ok, Room} ->
+            ok = chat_server:leave(Room),
+            status(S, "You left #" ++ Room ++ "."),
+            S1 = S#state{rooms = (S#state.rooms)#{Room := false}},
+            refresh(S1),
+            S1;
+        none ->
+            S
+    end.
 
 select(Conv, S) ->
     Store = chat_store:mark_read(Conv, S#state.store),
@@ -309,16 +309,18 @@ select(Conv, S) ->
     wxTextCtrl:showPosition(S1#state.history,
                             wxTextCtrl:getLastPosition(S1#state.history)),
     wxWindow:setFocus(S1#state.input),
-    case Conv of
-        {room, Room} ->
-            Joined = maps:get(Room, S1#state.rooms, false),
-            wxButton:enable(S1#state.leave_btn, [{enable, Joined}]),
-            Joined andalso show_members(Room, S1);
-        {direct, _} ->
-            wxButton:disable(S1#state.leave_btn)
+    case joined_room(S1) of
+        {ok, Room} -> show_members(Room, S1);
+        none -> ok
     end,
-    refresh_peer_list(S1),
+    refresh(S1),
     S1.
+
+%% {ok, Room} if the selection is a room we are still in, else none.
+joined_room(#state{selected = {room, Room}, rooms = Rooms})
+  when map_get(Room, Rooms) =:= true ->
+    {ok, Room};
+joined_room(_) -> none.
 
 show_members(Room, S) ->
     Others = [Name || {_Node, Name} <- chat_server:members(Room)],
@@ -329,42 +331,35 @@ append_line(#state{history = H}, Msg) ->
     Prefix = case wxTextCtrl:getLastPosition(H) of 0 -> ""; _ -> "\n" end,
     wxTextCtrl:appendText(H, Prefix ++ chat_store:format_message(Msg)).
 
-%% Re-renders the list (rooms first, then peers, each sorted by name) and
-%% keeps the selection. Each item carries its conversation key as client
-%% data, read back on selection.
-refresh_peer_list(#state{peer_list = LB, peers = Peers, rooms = Rooms,
-                         store = Store, selected = Selected}) ->
-    RoomItems = [{"#" ++ R, {room, R}, Joined} || {R, Joined} <- lists:sort(maps:to_list(Rooms))],
-    PeerItems = lists:sort([{Name, {direct, N}, Online}
+%% Re-renders the list (rooms first, then peers, each sorted by name),
+%% keeps the selection and enables Leave only for a joined room. Each item
+%% carries its conversation key as client data, read back on selection.
+refresh(#state{peer_list = LB, peers = Peers, rooms = Rooms,
+               store = Store, selected = Selected} = S) ->
+    RoomItems = [{"#" ++ R, {room, R}, suffix(Joined, " (left)")}
+                 || {R, Joined} <- lists:sort(maps:to_list(Rooms))],
+    PeerItems = lists:sort([{Name, {direct, N}, suffix(Online, " (offline)")}
                             || {N, #{name := Name, online := Online}} <- maps:to_list(Peers)]),
     wxListBox:clear(LB),
     lists:foreach(
-      fun({I, {Name, Conv, Active}}) ->
-              wxListBox:append(LB, label(Name, Conv, Active, Store), Conv),
+      fun({I, {Name, Conv, Suffix}}) ->
+              wxListBox:append(LB, Name ++ unread(Conv, Store) ++ Suffix, Conv),
               case Conv of
                   Selected -> wxListBox:setSelection(LB, I);
                   _ -> ok
               end
       end,
-      lists:enumerate(0, RoomItems ++ PeerItems)).
+      lists:enumerate(0, RoomItems ++ PeerItems)),
+    wxButton:enable(S#state.leave_btn, [{enable, joined_room(S) =/= none}]).
 
-%% Active is "online" for a peer and "joined" for a room.
-label(Name, Conv, Active, Store) ->
-    Unread = case chat_store:unread(Conv, Store) of
-                 0 -> "";
-                 N -> " (" ++ integer_to_list(N) ++ ")"
-             end,
-    Inactive = case {Active, Conv} of
-                   {true, _} -> "";
-                   {false, {direct, _}} -> " (offline)";
-                   {false, {room, _}} -> " (left)"
-               end,
-    Name ++ Unread ++ Inactive.
+%% Shown after an item that is offline (peer) or left (room).
+suffix(true, _Inactive) -> "";
+suffix(false, Inactive) -> Inactive.
 
-peer_name(Node, #state{peers = Peers}) ->
-    case Peers of
-        #{Node := #{name := Name}} -> Name;
-        _ -> atom_to_list(Node)
+unread(Conv, Store) ->
+    case chat_store:unread(Conv, Store) of
+        0 -> "";
+        N -> " (" ++ integer_to_list(N) ++ ")"
     end.
 
 status(#state{frame = F}, Text) ->

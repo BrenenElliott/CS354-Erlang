@@ -84,14 +84,9 @@ non_chat_nodes_are_not_peers(_) ->
 scan_finds_chat_nodes_on_this_host(_) ->
     fun() ->
         start_alice(),
-        %% standard_io connection: bob registers with epmd but is not
-        %% connected to us, so only the scan can find him.
-        Ebin = filename:dirname(code:which(chat_server)),
-        {ok, Peer, Bob} = peer:start(#{name => peer:random_name(),
-                                       connection => standard_io,
-                                       args => ["-setcookie", ?COOKIE,
-                                                "-pa", Ebin]}),
-        {ok, _} = peer:call(Peer, chat_server, start, ["bob", relay(bob)]),
+        %% Bob registers with epmd but is not connected to us, so only
+        %% the scan can find him.
+        {Peer, Bob} = start_unconnected_chat_peer("bob"),
         ?assertNot(lists:member(Bob, nodes())),
         ?assertEqual(ok, chat_server:scan()),
         ?assertEqual({peer_up, Bob, "bob"}, saw(alice)),
@@ -156,7 +151,7 @@ leaving_a_room_is_seen_and_stops_delivery(_) ->
         start_alice(),
         {_, Bob} = start_bob_in_general(),
         ?assertEqual(ok, erpc:call(Bob, chat_server, leave, ["general"])),
-        ?assertEqual({room_leave, "general", Bob}, saw(alice)),
+        ?assertEqual({room_leave, "general", Bob, "bob"}, saw(alice)),
         ?assertEqual([], chat_server:members("general")),
         {ok, _} = chat_server:send({room, "general"}, "bye?"),
         ?assertEqual({nothing_seen_by, bob}, saw(bob)),
@@ -170,7 +165,7 @@ member_going_offline_leaves_the_room(_) ->
         {Peer, Bob} = start_bob_in_general(),
         peer:stop(Peer),
         %% Both are reported; their order isn't part of the API.
-        ?assertEqual(lists:sort([{peer_down, Bob}, {room_leave, "general", Bob}]),
+        ?assertEqual(lists:sort([{peer_down, Bob}, {room_leave, "general", Bob, "bob"}]),
                      lists:sort([saw(alice), saw(alice)])),
         ?assertEqual([], chat_server:members("general"))
     end.
@@ -178,14 +173,7 @@ member_going_offline_leaves_the_room(_) ->
 members_who_joined_before_connecting_find_each_other(_) ->
     fun() ->
         start_alice(),
-        %% standard_io connection, as in the scan test, so bob is not
-        %% connected to us until we connect.
-        Ebin = filename:dirname(code:which(chat_server)),
-        {ok, Peer, Bob} = peer:start(#{name => peer:random_name(),
-                                       connection => standard_io,
-                                       args => ["-setcookie", ?COOKIE,
-                                                "-pa", Ebin]}),
-        {ok, _} = peer:call(Peer, chat_server, start, ["bob", relay(bob)]),
+        {Peer, Bob} = start_unconnected_chat_peer("bob"),
         ok = peer:call(Peer, chat_server, join, ["general"]),
         ok = chat_server:join("general"),
         ok = chat_server:connect(Bob),
@@ -222,7 +210,7 @@ rejoining_after_leaving_restores_delivery(_) ->
         {_, Bob} = start_bob_in_general(),
         Alice = node(),
         ok = erpc:call(Bob, chat_server, leave, ["general"]),
-        {room_leave, "general", Bob} = saw(alice),
+        {room_leave, "general", Bob, "bob"} = saw(alice),
         ?assertEqual(ok, erpc:call(Bob, chat_server, join, ["general"])),
         ?assertEqual({room_join, "general", Bob, "bob"}, saw(alice)),
         ?assertEqual({room_join, "general", Alice, "alice"}, saw(bob)),
@@ -244,8 +232,8 @@ every_member_learns_of_a_join_and_a_leave(_) ->
                       {room_join, "general", Bob, "bob"}],
                      lists:sort([saw(carol), saw(carol)])),
         ok = erpc:call(Carol, chat_server, leave, ["general"]),
-        ?assertEqual({room_leave, "general", Carol}, saw(alice)),
-        ?assertEqual({room_leave, "general", Carol}, saw(bob)),
+        ?assertEqual({room_leave, "general", Carol, "carol"}, saw(alice)),
+        ?assertEqual({room_leave, "general", Carol, "carol"}, saw(bob)),
         ?assertEqual([{Bob, "bob"}], chat_server:members("general")),
         ?assertEqual([{Alice, "alice"}],
                      erpc:call(Bob, chat_server, members, ["general"]))
@@ -261,7 +249,7 @@ member_going_offline_is_removed_for_every_other_member(_) ->
         {room_join, "general", Carol, "carol"} = saw(alice),
         {room_join, "general", Carol, "carol"} = saw(bob),
         peer:stop(CarolPeer),
-        Expected = lists:sort([{peer_down, Carol}, {room_leave, "general", Carol}]),
+        Expected = lists:sort([{peer_down, Carol}, {room_leave, "general", Carol, "carol"}]),
         ?assertEqual(Expected, lists:sort([saw(alice), saw(alice)])),
         ?assertEqual(Expected, lists:sort([saw(bob), saw(bob)])),
         ?assertEqual([{Bob, "bob"}], chat_server:members("general")),
@@ -306,6 +294,18 @@ start_chat_peer(Username) ->
     %% peer:call/4 needs peer's non-distributed control channel; we use
     %% plain distribution, so go through erpc.
     {ok, _} = erpc:call(Node, chat_server, start,
+                        [Username, relay(list_to_atom(Username))]),
+    {Peer, Node}.
+
+%% Like start_chat_peer/1, but over a standard_io control connection, so
+%% the peer registers with epmd without being connected to us. Call it
+%% with peer:call/4, not erpc.
+start_unconnected_chat_peer(Username) ->
+    Ebin = filename:dirname(code:which(chat_server)),
+    {ok, Peer, Node} = peer:start(#{name => peer:random_name(),
+                                    connection => standard_io,
+                                    args => ["-setcookie", ?COOKIE, "-pa", Ebin]}),
+    {ok, _} = peer:call(Peer, chat_server, start,
                         [Username, relay(list_to_atom(Username))]),
     {Peer, Node}.
 

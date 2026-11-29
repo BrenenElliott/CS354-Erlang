@@ -1,6 +1,6 @@
-%% Pure helpers: username validation, peer-name parsing and finding epmd.
+%% Pure helpers: username validation, Connect-box parsing and finding epmd.
 -module(chat_util).
--export([validate_username/1, parse_peer/2, split_node/1, node_name/2,
+-export([validate_username/1, parse_target/2, split_node/1, node_name/2,
          find_epmd/1]).
 
 -define(MAX_NAME_LEN, 32).
@@ -17,10 +17,11 @@ validate_username(Name) ->
         false -> {error, bad_chars}
     end.
 
-%% Turns what the user typed in the Connect box into a node name ("bob" or
-%% "bob@host"; a bare name is assumed to be on LocalHost) or a room
-%% ("#general" -> {room, "general"}). Room names follow the username rules.
-parse_peer(Input, LocalHost) ->
+%% Turns what the user typed in the Connect box into a conversation key:
+%% "bob" or "bob@host" -> {direct, Node} (a bare name is assumed to be on
+%% LocalHost), "#general" -> {room, "general"}. Room names follow the
+%% username rules.
+parse_target(Input, LocalHost) ->
     case string:trim(Input) of
         [$# | Room] ->
             case validate_username(Room) of
@@ -40,7 +41,7 @@ parse_node(Input, LocalHost) ->
 
 make_node(Name, Host) ->
     case {validate_username(Name), valid_host(Host)} of
-        {ok, true} -> {ok, node_name(Name, Host)};
+        {ok, true} -> {ok, {direct, node_name(Name, Host)}};
         _ -> {error, bad_peer}
     end.
 
